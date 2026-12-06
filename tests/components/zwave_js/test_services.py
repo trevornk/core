@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import probatio
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, MockUser
 from zwave_js_server.exceptions import FailedZWaveCommand
 from zwave_js_server.model.value import SetConfigParameterResult
 
@@ -22,8 +22,12 @@ from homeassistant.const import (
     ATTR_ENTITY_ID,
     CommonServiceArgument,
 )
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+)
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
@@ -2287,3 +2291,187 @@ async def test_service_driver_not_ready(
 
     assert exc_info.value.translation_domain == DOMAIN
     assert exc_info.value.translation_key == "driver_not_ready"
+
+
+ADMIN_SERVICES = [
+    pytest.param(
+        ZWaveJSService.SET_CONFIG_PARAMETER,
+        {
+            CommonServiceArgument.ENTITY_ID: AIR_TEMPERATURE_SENSOR,
+            ZWaveJSServiceArgument.PARAMETER: 102,
+            ZWaveJSServiceArgument.BITMASK: 1,
+            ZWaveJSServiceArgument.VALUE: 1,
+        },
+        "node.set_value",
+        id="set_config_parameter",
+    ),
+    pytest.param(
+        ZWaveJSService.BULK_SET_PARTIAL_CONFIG_PARAMETERS,
+        {
+            CommonServiceArgument.ENTITY_ID: AIR_TEMPERATURE_SENSOR,
+            ZWaveJSServiceArgument.PARAMETER: 102,
+            ZWaveJSServiceArgument.VALUE: 241,
+        },
+        "node.set_value",
+        id="bulk_set_partial_config_parameters",
+    ),
+    pytest.param(
+        ZWaveJSService.SET_VALUE,
+        {
+            CommonServiceArgument.ENTITY_ID: CLIMATE_DANFOSS_LC13_ENTITY,
+            ZWaveJSServiceArgument.COMMAND_CLASS: 117,
+            ZWaveJSServiceArgument.PROPERTY: "local",
+            ZWaveJSServiceArgument.VALUE: 2,
+        },
+        "node.set_value",
+        id="set_value",
+    ),
+    pytest.param(
+        ZWaveJSService.MULTICAST_SET_VALUE,
+        {
+            CommonServiceArgument.ENTITY_ID: [
+                CLIMATE_DANFOSS_LC13_ENTITY,
+                CLIMATE_EUROTRONICS_SPIRIT_Z_ENTITY,
+            ],
+            ZWaveJSServiceArgument.COMMAND_CLASS: 67,
+            ZWaveJSServiceArgument.PROPERTY: "setpoint",
+            ZWaveJSServiceArgument.PROPERTY_KEY: 1,
+            ZWaveJSServiceArgument.VALUE: 2,
+        },
+        "multicast_group.set_value",
+        id="multicast_set_value",
+    ),
+    pytest.param(
+        ZWaveJSService.INVOKE_CC_API,
+        {
+            CommonServiceArgument.ENTITY_ID: CLIMATE_DANFOSS_LC13_ENTITY,
+            ZWaveJSServiceArgument.COMMAND_CLASS: 67,
+            ZWaveJSServiceArgument.ENDPOINT: 0,
+            ZWaveJSServiceArgument.METHOD_NAME: "someMethod",
+            ZWaveJSServiceArgument.PARAMETERS: [1, 2],
+        },
+        "endpoint.invoke_cc_api",
+        id="invoke_cc_api",
+    ),
+]
+
+
+def _sent_commands(client: MagicMock) -> list[str]:
+    """Return the names of the commands sent to the Z-Wave JS client."""
+    return [
+        call.args[0]["command"]
+        for mock in (client.async_send_command, client.async_send_command_no_wait)
+        for call in mock.call_args_list
+    ]
+
+
+@pytest.mark.parametrize(("service", "service_data", "command"), ADMIN_SERVICES)
+async def test_admin_services_reject_non_admin(
+    hass: HomeAssistant,
+    client: MagicMock,
+    multisensor_6: MagicMock,
+    climate_danfoss_lc_13: MagicMock,
+    climate_eurotronic_spirit_z: MagicMock,
+    integration: MockConfigEntry,
+    hass_read_only_user: MockUser,
+    service: str,
+    service_data: dict[str, Any],
+    command: str,
+) -> None:
+    """Test raw Z-Wave services reject non-admin users and send no command."""
+    # Grant control of all entities, so the call is only rejected for not being admin
+    hass_read_only_user.mock_policy({"entities": {"all": {"control": True}}})
+    client.async_send_command.reset_mock()
+    client.async_send_command_no_wait.reset_mock()
+
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            service,
+            service_data,
+            blocking=True,
+            context=Context(user_id=hass_read_only_user.id),
+        )
+
+    assert command not in _sent_commands(client)
+    assert _sent_commands(client) == []
+
+
+@pytest.mark.parametrize(
+    "as_admin",
+    [
+        pytest.param(True, id="admin_user"),
+        pytest.param(False, id="no_user"),
+    ],
+)
+@pytest.mark.parametrize(("service", "service_data", "command"), ADMIN_SERVICES)
+async def test_admin_services_allow_admin_and_automations(
+    hass: HomeAssistant,
+    client: MagicMock,
+    multisensor_6: MagicMock,
+    climate_danfoss_lc_13: MagicMock,
+    climate_eurotronic_spirit_z: MagicMock,
+    integration: MockConfigEntry,
+    hass_admin_user: MockUser,
+    as_admin: bool,
+    service: str,
+    service_data: dict[str, Any],
+    command: str,
+) -> None:
+    """Test raw Z-Wave services work for admin users and calls without a user."""
+    client.async_send_command.reset_mock()
+    client.async_send_command_no_wait.reset_mock()
+
+    await hass.services.async_call(
+        DOMAIN,
+        service,
+        service_data,
+        blocking=True,
+        context=Context(user_id=hass_admin_user.id) if as_admin else None,
+    )
+    await hass.async_block_till_done()
+
+    assert command in _sent_commands(client)
+
+
+@pytest.mark.parametrize(
+    ("service", "service_data", "command"),
+    [
+        pytest.param(ZWaveJSService.PING, {}, "node.ping", id="ping"),
+        pytest.param(
+            ZWaveJSService.REFRESH_VALUE, {}, "node.poll_value", id="refresh_value"
+        ),
+        pytest.param(
+            ZWaveJSService.REFRESH_NOTIFICATIONS,
+            {ZWaveJSServiceArgument.NOTIFICATION_TYPE: 1},
+            "endpoint.invoke_cc_api",
+            id="refresh_notifications",
+        ),
+    ],
+)
+async def test_non_admin_services_allow_non_admin(
+    hass: HomeAssistant,
+    client: MagicMock,
+    multisensor_6: MagicMock,
+    integration: MockConfigEntry,
+    hass_read_only_user: MockUser,
+    service: str,
+    service_data: dict[str, Any],
+    command: str,
+) -> None:
+    """Test ping and refresh services stay callable by non-admin users."""
+    hass_read_only_user.mock_policy({"entities": {"all": {"control": True}}})
+    client.async_send_command.return_value = {"responded": True, "result": 2}
+    client.async_send_command.reset_mock()
+    client.async_send_command_no_wait.reset_mock()
+
+    await hass.services.async_call(
+        DOMAIN,
+        service,
+        {CommonServiceArgument.ENTITY_ID: AIR_TEMPERATURE_SENSOR, **service_data},
+        blocking=True,
+        context=Context(user_id=hass_read_only_user.id),
+    )
+    await hass.async_block_till_done()
+
+    assert command in _sent_commands(client)

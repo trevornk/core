@@ -37,7 +37,10 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.group import expand_entity_ids
-from homeassistant.helpers.service import async_register_platform_entity_service
+from homeassistant.helpers.service import (
+    async_register_admin_service,
+    async_register_platform_entity_service,
+)
 from homeassistant.helpers.typing import VolDictType
 
 from . import const
@@ -150,7 +153,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
         func="async_set_lock_configuration",
     )
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         const.DOMAIN,
         ZWaveJSService.SET_CONFIG_PARAMETER,
         _async_set_config_parameter,
@@ -194,7 +198,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
         ),
     )
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         const.DOMAIN,
         ZWaveJSService.BULK_SET_PARTIAL_CONFIG_PARAMETERS,
         _async_bulk_set_partial_config_parameters,
@@ -228,7 +233,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
         ),
     )
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         const.DOMAIN,
         ZWaveJSService.SET_VALUE,
         _async_set_value,
@@ -265,7 +271,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
         ),
     )
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         const.DOMAIN,
         ZWaveJSService.MULTICAST_SET_VALUE,
         _async_multicast_set_value,
@@ -321,7 +328,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
         ),
     )
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         const.DOMAIN,
         ZWaveJSService.INVOKE_CC_API,
         _async_invoke_cc_api,
